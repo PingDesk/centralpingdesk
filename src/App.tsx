@@ -334,8 +334,8 @@ function App() {
   const [archivedClosings, setArchivedClosings] = useState<ArchivedClosing[]>([]);
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [archivedSales, setArchivedSales] = useState<Sale[]>([]);
-  const [actuations, setActuations] = useState<Actuation[]>(() => isFirebaseConfigured ? [] : demoActuations);
-  const [scheduledActuations, setScheduledActuations] = useState<Actuation[]>(() => isFirebaseConfigured ? [] : demoActuations);
+  const [actuations, setActuations] = useState<Actuation[]>(() => isFirebaseConfigured || !import.meta.env.DEV ? [] : demoActuations);
+  const [scheduledActuations, setScheduledActuations] = useState<Actuation[]>(() => isFirebaseConfigured || !import.meta.env.DEV ? [] : demoActuations);
   const [handoffAlerts, setHandoffAlerts] = useState<HandoffAlert[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -346,7 +346,7 @@ function App() {
   const [pauseNotifications, setPauseNotifications] = useState<Array<{ id: string; collaboratorName: string; createdAt?: { toDate: () => Date } }>>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notificationsSeenAt, setNotificationsSeenAt] = useState(0);
-  const demoMode = !isFirebaseConfigured;
+  const demoMode = import.meta.env.DEV && !isFirebaseConfigured;
 
   const isAdmin = profile?.role === "admin";
   const isCollaborator = profile?.role === "collaborator";
@@ -965,6 +965,7 @@ function App() {
     }
   }
 
+  if (!isFirebaseConfigured && !import.meta.env.DEV) return <main className="loading-screen"><Logo /><p>Central indisponível: configuração do Firebase ausente.</p></main>;
   if (!isFirebaseConfigured && !profile) return <SetupScreen onDemoLogin={enterDemo} />;
   if (authLoading) return <div className="loading-screen"><Logo /><span className="loader" />Verificando acesso seguro...</div>;
   if ((!user && !demoMode) || !profile) return <><Login onLogin={handleLogin} />{notice && <div className="toast error-notice">{notice}<button onClick={() => setNotice("")}><X size={15} /></button></div>}</>;
