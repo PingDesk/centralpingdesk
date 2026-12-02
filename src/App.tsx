@@ -401,17 +401,16 @@ function App() {
           ? await getDocs(query(collection(db, "tickets"), where("providerId", "==", profile.providerId), ...ticketConstraints))
           : null;
       const loadedTickets = ticketSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() }) as Ticket) ?? [];
-      setTickets(ticketsNewestFirst(loadedTickets.filter((ticket) => !ticket.archiveId)));
-      setArchivedTickets(ticketsNewestFirst(loadedTickets.filter((ticket) => Boolean(ticket.archiveId))));
+      let loadedSales: Sale[] = [];
 
       if (isAdmin) {
         const salesSnapshot = await getDocs(query(collection(db, "sales"), orderBy("convertedAt", "desc")));
-        const loadedSales = salesSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Sale);
+        loadedSales = salesSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Sale);
         setSales(loadedSales.filter((sale) => !sale.archiveId));
         setArchivedSales(loadedSales.filter((sale) => Boolean(sale.archiveId)));
       } else if (profile.role === "provider" && profile.providerId) {
         const salesSnapshot = await getDocs(query(collection(db, "sales"), where("providerId", "==", profile.providerId)));
-        const loadedSales = salesSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Sale);
+        loadedSales = salesSnapshot.docs.map((item) => ({ id: item.id, ...item.data() }) as Sale);
         setSales(loadedSales.filter((sale) => !sale.archiveId));
         setArchivedSales(loadedSales.filter((sale) => Boolean(sale.archiveId)));
       } else {
@@ -425,8 +424,56 @@ function App() {
         : profile.role === "provider" && profile.providerId
           ? await getDocs(query(collection(db, "archivedClosings"), where("providerId", "==", profile.providerId)))
           : null;
-      setArchivedClosings((archivedSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() }) as ArchivedClosing) ?? [])
-        .sort((a, b) => b.endDate.localeCompare(a.endDate)));
+      const loadedArchives = (archivedSnapshot?.docs.map((item) => ({ id: item.id, ...item.data() }) as ArchivedClosing) ?? [])
+        .sort((a, b) => b.endDate.localeCompare(a.endDate));
+      setArchivedClosings(loadedArchives);
+
+      let resolvedTickets = loadedTickets;
+      if (isAdmin) {
+        const ticketsToArchive = new Map<string, Ticket>();
+        for (const archive of loadedArchives) {
+          const provider = providerRows.find((item) => item.id === archive.providerId);
+          if (!provider) continue;
+          const period = {
+            start: new Date(`${archive.startDate}T00:00:00`),
+            end: new Date(`${archive.endDate}T23:59:59.999`),
+          };
+          if (Number.isNaN(period.start.getTime()) || Number.isNaN(period.end.getTime())) {
+            throw new Error(`Período inválido no fechamento arquivado de ${archive.providerName}.`);
+          }
+          const report = calculateClosing(provider, loadedTickets, loadedSales, period.end, period);
+          for (const ticket of report.tickets) {
+            if (ticket.archiveId || ticketsToArchive.has(ticket.id)) continue;
+            ticketsToArchive.set(ticket.id, {
+              ...ticket,
+              archiveId: archive.id,
+              archiveChargeLabel: report.charges.get(ticket.id)?.label ?? "Não faturável",
+              archiveChargeAmount: report.charges.get(ticket.id)?.amount ?? 0,
+            });
+          }
+        }
+
+        const pendingTickets = [...ticketsToArchive.values()];
+        for (let offset = 0; offset < pendingTickets.length; offset += 500) {
+          const batch = writeBatch(db);
+          for (const ticket of pendingTickets.slice(offset, offset + 500)) {
+            batch.update(doc(db, "tickets", ticket.id), {
+              archiveId: ticket.archiveId,
+              archiveChargeLabel: ticket.archiveChargeLabel,
+              archiveChargeAmount: ticket.archiveChargeAmount,
+            });
+          }
+          await batch.commit();
+        }
+        if (pendingTickets.length) {
+          const archivedById = new Map(pendingTickets.map((ticket) => [ticket.id, ticket]));
+          resolvedTickets = loadedTickets.map((ticket) => archivedById.get(ticket.id) ?? ticket);
+          setNotice(`${pendingTickets.length} chamados vinculados a fechamentos anteriores foram arquivados.`);
+        }
+      }
+
+      setTickets(ticketsNewestFirst(resolvedTickets.filter((ticket) => !ticket.archiveId)));
+      setArchivedTickets(ticketsNewestFirst(resolvedTickets.filter((ticket) => Boolean(ticket.archiveId))));
 
       if (isAdmin) {
         try {
@@ -466,9 +513,14 @@ function App() {
       if (!db) throw new Error("Firestore não está configurado.");
       const provider = providers.find((item) => item.id === archive.providerId);
       if (!provider) throw new Error("O provedor deste fechamento não foi encontrado.");
-      const referenceDate = new Date(`${archive.endDate}T12:00:00`);
-      if (Number.isNaN(referenceDate.getTime())) throw new Error("A data do fechamento é inválida.");
-      const report = calculateClosing(provider, tickets, sales, referenceDate);
+      const period = {
+        start: new Date(`${archive.startDate}T00:00:00`),
+        end: new Date(`${archive.endDate}T23:59:59.999`),
+      };
+      if (Number.isNaN(period.start.getTime()) || Number.isNaN(period.end.getTime())) {
+        throw new Error("A data do fechamento é inválida.");
+      }
+      const report = calculateClosing(provider, tickets, sales, period.end, period);
       const closingTickets = report.tickets
         .filter((ticket) => !ticket.archiveId)
         .map((ticket) => ({
@@ -1978,7 +2030,10 @@ function ArchivedClosingsList({ archives, tickets, sales, activeTickets, activeS
         const archiveSalesForCycle = sales.filter((sale) => sale.archiveId === archive.id);
         const provider = providers.find((item) => item.id === archive.providerId);
         const pendingTicketCount = provider
-          ? calculateClosing(provider, activeTickets, activeSales, new Date(`${archive.endDate}T12:00:00`)).tickets.length
+          ? calculateClosing(provider, activeTickets, activeSales, new Date(`${archive.endDate}T12:00:00`), {
+            start: new Date(`${archive.startDate}T00:00:00`),
+            end: new Date(`${archive.endDate}T23:59:59.999`),
+          }).tickets.length
           : 0;
         return <tr key={archive.id}><td><b>{archive.providerName}</b></td><td>{dateOnly(new Date(`${archive.startDate}T12:00:00`))} — {dateOnly(new Date(`${archive.endDate}T12:00:00`))}</td><td>{archive.ticketCount}</td><td>{currency(archive.salesTotal)}</td><td><b>{currency(archive.total)}</b></td><td>{dateLabel(archive.archivedAt?.toDate())}</td><td><div className="row-actions">{profile.role === "admin" && pendingTicketCount > 0 && <button className="button primary" onClick={() => setPendingRepair(archive)}>Arquivar {pendingTicketCount} chamados pendentes</button>}<button className="button outline" onClick={() => exportArchivedClosing(archive, archiveTickets, archiveSalesForCycle, profile.role === "admin")}><ArrowDownToLine size={15} /> Baixar Excel</button></div></td></tr>;
       })}</tbody></table></div> : <EmptyState icon={Archive} title="Nenhum fechamento arquivado" text="Os fechamentos arquivados ficarão disponíveis para consulta e download em Excel." />}
@@ -1988,8 +2043,8 @@ function ArchivedClosingsList({ archives, tickets, sales, activeTickets, activeS
   </>;
 }
 
-function calculateClosing(provider: Provider, allTickets: Ticket[], sales: Sale[], date = new Date()) {
-  const { start, end } = periodFor(provider, date);
+function calculateClosing(provider: Provider, allTickets: Ticket[], sales: Sale[], date = new Date(), period?: { start: Date; end: Date }) {
+  const { start, end } = period ?? periodFor(provider, date);
   const tickets = allTickets.filter((ticket) => {
     const openedAt = ticketOpenedAt(ticket);
     return ticket.providerId === provider.id && openedAt && openedAt >= start && openedAt <= end;
