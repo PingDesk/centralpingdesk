@@ -1492,7 +1492,9 @@ function TicketTable({ tickets, providers, compact = false, showProvider = true,
 function TicketDialog({ ticket, subjects, providers, profile, demoMode, inline = false, onDemoCreate, onClose, onSaved, setNotice }: { ticket: Ticket | null; subjects: TicketSubject[]; providers: Provider[]; profile: UserProfile; demoMode: boolean; inline?: boolean; onDemoCreate: (ticket: Ticket) => void; onClose: () => void; onSaved: () => Promise<void>; setNotice: (value: string) => void }) {
   const [form, setForm] = useState({ ...emptyTicket, ...(ticket ?? {}), providerId: ticket?.providerId ?? (profile.role === "collaborator" ? "" : profile.providerId ?? providers[0]?.id ?? "") });
   const [saving, setSaving] = useState(false);
-  const providerSubjects = subjects.filter((subject) => subjectProviderIds(subject).includes(form.providerId));
+  const providerSubjects = subjects
+    .filter((subject) => subjectProviderIds(subject).includes(form.providerId))
+    .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
   const selectedProvider = providers.find((provider) => provider.id === form.providerId);
   const matchingProviders = providersMatchingProtocol(providers, form.protocol);
   const currentProtocolWarning = profile.role === "collaborator"
