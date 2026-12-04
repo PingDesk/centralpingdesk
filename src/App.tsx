@@ -951,11 +951,6 @@ function App() {
       setNotice("Este fechamento já está arquivado.");
       return;
     }
-    const writeCount = 1 + report.tickets.length + report.salesInPeriod.length;
-    if (!demoMode && writeCount > 500) {
-      setNotice("Este fechamento excede o limite de operações seguras do Firestore. Solicite ao suporte o arquivamento deste ciclo.");
-      return;
-    }
     const archivedAt = new Date();
     const archive: ArchivedClosing = {
       id: archiveId,
@@ -985,23 +980,38 @@ function App() {
     try {
       if (!demoMode) {
         if (!db) throw new Error("Firestore não está configurado.");
-        const batch = writeBatch(db);
+        const maxBatchWrites = 450;
+        let batch = writeBatch(db);
+        let batchWriteCount = 0;
         const closingRef = doc(db, "archivedClosings", archiveId);
         batch.set(closingRef, {
           ...archive,
           archivedAt: serverTimestamp(),
         });
+        batchWriteCount++;
         for (const ticket of closingTickets) {
+          if (batchWriteCount === maxBatchWrites) {
+            await batch.commit();
+            batch = writeBatch(db);
+            batchWriteCount = 0;
+          }
           batch.update(doc(db, "tickets", ticket.id), {
             archiveId,
             archiveChargeLabel: ticket.archiveChargeLabel,
             archiveChargeAmount: ticket.archiveChargeAmount,
           });
+          batchWriteCount++;
         }
         for (const sale of closingSales) {
+          if (batchWriteCount === maxBatchWrites) {
+            await batch.commit();
+            batch = writeBatch(db);
+            batchWriteCount = 0;
+          }
           batch.update(doc(db, "sales", sale.id), { archiveId });
+          batchWriteCount++;
         }
-        await batch.commit();
+        if (batchWriteCount > 0) await batch.commit();
       }
       const ticketIds = new Set(closingTickets.map((ticket) => ticket.id));
       const saleIds = new Set(closingSales.map((sale) => sale.id));
